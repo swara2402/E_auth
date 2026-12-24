@@ -1,4 +1,4 @@
-"""Business logic for registration, login, password management and history."""
+"""Business logic for registration, login, account management and history."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -6,6 +6,7 @@ from mysql.connector import IntegrityError
 
 from e_auth.db import db_session
 from e_auth.security import (
+    DUMMY_PASSWORD_HASH,
     create_reset_token,
     hash_password,
     hash_reset_token,
@@ -33,6 +34,7 @@ class AuthService:
         validate_username(username)
         validate_email(email)
         validate_password(password)
+        password_hash = hash_password(password)
 
         with db_session() as conn:
             cursor = conn.cursor()
@@ -40,7 +42,7 @@ class AuthService:
                 cursor.execute(
                     "INSERT INTO users (full_name, username, email, password_hash) "
                     "VALUES (%s, %s, %s, %s)",
-                    (full_name, username, email, hash_password(password)),
+                    (full_name, username, email, password_hash),
                 )
                 return cursor.lastrowid
             except IntegrityError as exc:
@@ -64,6 +66,8 @@ class AuthService:
                 user = cursor.fetchone()
                 now = _now_utc_naive()
                 if not user:
+                    # Similar bcrypt work for unknown accounts reduces timing-based enumeration.
+                    verify_password(password, DUMMY_PASSWORD_HASH)
                     self._record_login(cursor, None, identifier, False)
                     return None
 
@@ -71,9 +75,7 @@ class AuthService:
                     self._record_login(cursor, user["id"], identifier, False)
                     return None
 
-                # Start a fresh failure window after a previous lockout expires.
-                previous_lock_expired = user["locked_until"] is not None
-                if previous_lock_expired:
+                if user["locked_until"] is not None:
                     user["failed_login_attempts"] = 0
                     cursor.execute(
                         "UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = %s",
@@ -99,8 +101,12 @@ class AuthService:
                     (now, user["id"]),
                 )
                 self._record_login(cursor, user["id"], identifier, True)
-                return {"id": user["id"], "full_name": user["full_name"],
-                        "username": user["username"], "email": user["email"]}
+                return {
+                    "id": user["id"],
+                    "full_name": user["full_name"],
+                    "username": user["username"],
+                    "email": user["email"],
+                }
             finally:
                 cursor.close()
 
@@ -111,19 +117,50 @@ class AuthService:
             (user_id, identifier[:254] or "(empty)", successful),
         )
 
+    def update_profile(self, user_id: int, full_name: str, username: str, email: str) -> None:
+        full_name = " ".join(full_name.strip().split())
+        username = username.strip().lower()
+        email = email.strip().lower()
+        if not full_name or len(full_name) > 100:
+            raise ValueError("Full name is required and must be at most 100 characters.")
+        validate_username(username)
+        validate_email(email)
+
+        with db_session() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    "UPDATE users SET full_name = %s, username = %s, email = %s WHERE id = %s",
+                    (full_name, username, email, user_id),
+                )
+                if cursor.rowcount == 0:
+                    raise ValueError("Account was not found.")
+            except IntegrityError as exc:
+                if exc.errno == 1062:
+                    raise ValueError("That username or email is already in use.") from exc
+                raise
+            finally:
+                cursor.close()
+
     def change_password(self, user_id: int, current_password: str, new_password: str) -> None:
         validate_password(new_password)
+        new_hash = hash_password(new_password)
         with db_session() as conn:
             cursor = conn.cursor(dictionary=True)
             try:
-                cursor.execute("SELECT password_hash FROM users WHERE id = %s", (user_id,))
+                cursor.execute(
+                    "SELECT password_hash FROM users WHERE id = %s FOR UPDATE", (user_id,)
+                )
                 user = cursor.fetchone()
                 if not user or not verify_password(current_password, user["password_hash"]):
                     raise ValueError("Current password is incorrect.")
                 if verify_password(new_password, user["password_hash"]):
                     raise ValueError("New password must be different from the current password.")
-                cursor.execute("UPDATE users SET password_hash = %s WHERE id = %s",
-                               (hash_password(new_password), user_id))
+                cursor.execute(
+                    "UPDATE users SET password_hash = %s, failed_login_attempts = 0, "
+                    "locked_until = NULL WHERE id = %s",
+                    (new_hash, user_id),
+                )
                 cursor.execute(
                     "UPDATE password_reset_tokens SET used_at = %s "
                     "WHERE user_id = %s AND used_at IS NULL",
@@ -137,13 +174,14 @@ class AuthService:
         with db_session() as conn:
             cursor = conn.cursor(dictionary=True)
             try:
-                cursor.execute("SELECT id FROM users WHERE username = %s OR email = %s LIMIT 1",
-                               (identifier, identifier))
+                cursor.execute(
+                    "SELECT id FROM users WHERE username = %s OR email = %s LIMIT 1",
+                    (identifier, identifier),
+                )
                 user = cursor.fetchone()
                 if not user:
                     return None
                 token = create_reset_token()
-                token_hash = hash_reset_token(token)
                 now = _now_utc_naive()
                 cursor.execute(
                     "UPDATE password_reset_tokens SET used_at = %s "
@@ -153,7 +191,11 @@ class AuthService:
                 cursor.execute(
                     "INSERT INTO password_reset_tokens (user_id, token_hash, expires_at) "
                     "VALUES (%s, %s, %s)",
-                    (user["id"], token_hash, now + timedelta(minutes=RESET_TOKEN_MINUTES)),
+                    (
+                        user["id"],
+                        hash_reset_token(token),
+                        now + timedelta(minutes=RESET_TOKEN_MINUTES),
+                    ),
                 )
                 return token
             finally:
@@ -161,6 +203,7 @@ class AuthService:
 
     def reset_password(self, token: str, new_password: str) -> None:
         validate_password(new_password)
+        new_hash = hash_password(new_password)
         token_hash = hash_reset_token(token.strip())
         now = _now_utc_naive()
         with db_session() as conn:
@@ -174,8 +217,11 @@ class AuthService:
                 reset = cursor.fetchone()
                 if not reset:
                     raise ValueError("Reset token is invalid, expired or already used.")
-                cursor.execute("UPDATE users SET password_hash = %s, failed_login_attempts = 0, locked_until = NULL WHERE id = %s",
-                               (hash_password(new_password), reset["user_id"]))
+                cursor.execute(
+                    "UPDATE users SET password_hash = %s, failed_login_attempts = 0, "
+                    "locked_until = NULL WHERE id = %s",
+                    (new_hash, reset["user_id"]),
+                )
                 cursor.execute(
                     "UPDATE password_reset_tokens SET used_at = %s "
                     "WHERE user_id = %s AND used_at IS NULL",
@@ -190,13 +236,15 @@ class AuthService:
             try:
                 cursor.execute(
                     "SELECT full_name, username, email, created_at, last_login_at "
-                    "FROM users WHERE id = %s", (user_id,)
+                    "FROM users WHERE id = %s",
+                    (user_id,),
                 )
                 return cursor.fetchone()
             finally:
                 cursor.close()
 
     def get_login_history(self, user_id: int, limit: int = 10) -> list[dict]:
+        limit = max(1, min(int(limit), 100))
         with db_session() as conn:
             cursor = conn.cursor(dictionary=True)
             try:
@@ -206,5 +254,19 @@ class AuthService:
                     (user_id, limit),
                 )
                 return cursor.fetchall()
+            finally:
+                cursor.close()
+
+    def delete_account(self, user_id: int, current_password: str) -> None:
+        with db_session() as conn:
+            cursor = conn.cursor(dictionary=True)
+            try:
+                cursor.execute(
+                    "SELECT password_hash FROM users WHERE id = %s FOR UPDATE", (user_id,)
+                )
+                user = cursor.fetchone()
+                if not user or not verify_password(current_password, user["password_hash"]):
+                    raise ValueError("Password is incorrect. Account was not deleted.")
+                cursor.execute("DELETE FROM users WHERE id = %s", (user_id,))
             finally:
                 cursor.close()
