@@ -6,7 +6,6 @@ import mysql.connector
 
 from e_auth.auth_service import AuthService
 
-
 service = AuthService()
 
 
@@ -34,9 +33,9 @@ def password_reset() -> None:
     token = service.request_password_reset(identifier)
     print("If the account exists, a reset token has been generated.")
     if token:
-        print("\nLOCAL DEMO RESET TOKEN (keep it private):")
+        print("\nLOCAL DEVELOPMENT TOKEN (not an email delivery system):")
         print(token)
-        print(f"Token expires in 15 minutes.\n")
+        print("This token expires in 15 minutes. Do not share it.")
     supplied = input("Paste reset token (or press Enter to cancel): ").strip()
     if not supplied:
         return
@@ -49,41 +48,95 @@ def password_reset() -> None:
     print("Password reset successfully. You can now log in.")
 
 
+def show_profile(user: dict) -> None:
+    profile = service.get_profile(user["id"])
+    if not profile:
+        print("Account was not found.")
+        return
+    print("\n--- YOUR PROFILE ---")
+    for key, value in profile.items():
+        print(f"{key.replace('_', ' ').title()}: {value or 'Not available'}")
+
+
+def edit_profile(user: dict) -> None:
+    profile = service.get_profile(user["id"])
+    if not profile:
+        print("Account was not found.")
+        return
+    print("\nPress Enter to keep the current value.")
+    full_name = input(f"Full name [{profile['full_name']}]: ").strip() or profile["full_name"]
+    username = input(f"Username [{profile['username']}]: ").strip() or profile["username"]
+    email = input(f"Email [{profile['email']}]: ").strip() or profile["email"]
+    service.update_profile(user["id"], full_name, username, email)
+    user.update({"full_name": full_name, "username": username, "email": email})
+    print("Profile updated successfully.")
+
+
+def change_password(user: dict) -> None:
+    current = getpass("Current password: ")
+    new = getpass("New password: ")
+    confirm = getpass("Confirm new password: ")
+    if new != confirm:
+        print("Passwords do not match.")
+        return
+    service.change_password(user["id"], current, new)
+    print("Password changed successfully.")
+
+
+def show_login_history(user: dict) -> None:
+    history = service.get_login_history(user["id"])
+    print("\n--- RECENT LOGIN ACTIVITY ---")
+    if not history:
+        print("No login activity found.")
+        return
+    for item in history:
+        status = "SUCCESS" if item["successful"] else "FAILED"
+        print(f"{item['attempted_at']}  |  {status}")
+
+
+def delete_account(user: dict) -> bool:
+    print("\nWARNING: This permanently deletes your account.")
+    confirmation = input("Type DELETE to confirm: ").strip()
+    if confirmation != "DELETE":
+        print("Account deletion cancelled.")
+        return False
+    password = getpass("Enter your password to confirm: ")
+    service.delete_account(user["id"], password)
+    print("Your account has been permanently deleted.")
+    return True
+
+
 def account_menu(user: dict) -> None:
     while True:
         print(f"\n=== WELCOME, {user['full_name'].upper()} ===")
         print("1. View profile")
-        print("2. Change password")
-        print("3. Recent login activity")
-        print("4. Logout")
+        print("2. Update profile")
+        print("3. Change password")
+        print("4. Recent login activity")
+        print("5. Delete account")
+        print("6. Logout")
         choice = input("Choose an option: ").strip()
-        if choice == "1":
-            profile = service.get_profile(user["id"])
-            if profile:
-                for key, value in profile.items():
-                    print(f"{key.replace('_', ' ').title()}: {value or 'Not available'}")
-        elif choice == "2":
-            current = getpass("Current password: ")
-            new = getpass("New password: ")
-            confirm = getpass("Confirm new password: ")
-            if new != confirm:
-                print("Passwords do not match.")
-                continue
-            service.change_password(user["id"], current, new)
-            print("Password changed successfully.")
-        elif choice == "3":
-            history = service.get_login_history(user["id"])
-            print("\nRecent login attempts:")
-            if not history:
-                print("No login activity found.")
-            for item in history:
-                status = "SUCCESS" if item["successful"] else "FAILED"
-                print(f"{item['attempted_at']}  |  {status}")
-        elif choice == "4":
-            print("You have been logged out.")
-            return
-        else:
-            print("Invalid option. Choose 1–4.")
+        try:
+            if choice == "1":
+                show_profile(user)
+            elif choice == "2":
+                edit_profile(user)
+            elif choice == "3":
+                change_password(user)
+            elif choice == "4":
+                show_login_history(user)
+            elif choice == "5":
+                if delete_account(user):
+                    return
+            elif choice == "6":
+                print("You have been logged out.")
+                return
+            else:
+                print("Invalid option. Choose 1–6.")
+        except ValueError as exc:
+            print(f"\nError: {exc}")
+        except mysql.connector.Error as exc:
+            print(f"\nDatabase error: {exc}")
         pause()
 
 
