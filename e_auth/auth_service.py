@@ -133,8 +133,6 @@ class AuthService:
                     "UPDATE users SET full_name = %s, username = %s, email = %s WHERE id = %s",
                     (full_name, username, email, user_id),
                 )
-                if cursor.rowcount == 0:
-                    raise ValueError("Account was not found.")
             except IntegrityError as exc:
                 if exc.errno == 1062:
                     raise ValueError("That username or email is already in use.") from exc
