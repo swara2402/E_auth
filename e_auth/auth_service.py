@@ -58,7 +58,7 @@ class AuthService:
                 cursor.execute(
                     "SELECT id, full_name, username, email, password_hash, "
                     "failed_login_attempts, locked_until FROM users "
-                    "WHERE username = %s OR email = %s LIMIT 1",
+                    "WHERE username = %s OR email = %s LIMIT 1 FOR UPDATE",
                     (identifier, identifier),
                 )
                 user = cursor.fetchone()
@@ -70,6 +70,15 @@ class AuthService:
                 if user["locked_until"] and user["locked_until"] > now:
                     self._record_login(cursor, user["id"], identifier, False)
                     return None
+
+                # Start a fresh failure window after a previous lockout expires.
+                previous_lock_expired = user["locked_until"] is not None
+                if previous_lock_expired:
+                    user["failed_login_attempts"] = 0
+                    cursor.execute(
+                        "UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = %s",
+                        (user["id"],),
+                    )
 
                 if not verify_password(password, user["password_hash"]):
                     attempts = user["failed_login_attempts"] + 1
@@ -115,6 +124,11 @@ class AuthService:
                     raise ValueError("New password must be different from the current password.")
                 cursor.execute("UPDATE users SET password_hash = %s WHERE id = %s",
                                (hash_password(new_password), user_id))
+                cursor.execute(
+                    "UPDATE password_reset_tokens SET used_at = %s "
+                    "WHERE user_id = %s AND used_at IS NULL",
+                    (_now_utc_naive(), user_id),
+                )
             finally:
                 cursor.close()
 
@@ -162,8 +176,11 @@ class AuthService:
                     raise ValueError("Reset token is invalid, expired or already used.")
                 cursor.execute("UPDATE users SET password_hash = %s, failed_login_attempts = 0, locked_until = NULL WHERE id = %s",
                                (hash_password(new_password), reset["user_id"]))
-                cursor.execute("UPDATE password_reset_tokens SET used_at = %s WHERE id = %s",
-                               (now, reset["id"]))
+                cursor.execute(
+                    "UPDATE password_reset_tokens SET used_at = %s "
+                    "WHERE user_id = %s AND used_at IS NULL",
+                    (now, reset["user_id"]),
+                )
             finally:
                 cursor.close()
 
