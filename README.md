@@ -1,84 +1,114 @@
-# E_auth — Python & MySQL E-Authentication System
+# E_auth — E-Authentication System
 
-A command-line user authentication application built with Python and MySQL.
+A complete command-line user authentication project built with **Python and MySQL**. The project separates CLI presentation, authentication business logic, security helpers, database access and SQL schema so each part can be understood and tested independently.
 
 ## Features
 
-- User registration with username and email uniqueness checks
-- Secure password hashing with bcrypt (never store plaintext passwords)
-- Login using username or email
-- Failed-login tracking and temporary account lockout
-- Password change with current-password verification
-- Password reset using single-use, expiring tokens
-- User profile and recent login activity
-- Parameterized SQL queries and database transactions
-- Environment-based database configuration
+### Account features
+- Register with full name, unique username and unique email.
+- Login using username or email.
+- View account profile.
+- Update full name, username and email.
+- Change password after verifying the current password.
+- Request and complete a password reset.
+- Permanently delete an account after password confirmation.
+- Logout from the current CLI session.
 
-## Requirements
+### Authentication and security
+- Passwords are stored as bcrypt hashes, never plaintext.
+- Password input uses Python's getpass so it is not echoed in a normal terminal.
+- Password policy checks length, character variety and bcrypt's 72-byte input limit.
+- SQL statements use parameterized placeholders.
+- Five consecutive incorrect password attempts trigger a 15-minute account lockout.
+- Successful login clears failed attempts.
+- Unknown-user login performs dummy bcrypt work to reduce timing-based account enumeration.
+- Password reset tokens are cryptographically random, stored only as SHA-256 hashes, expire after 15 minutes and are single-use.
+- Changing or resetting a password invalidates outstanding reset tokens.
+- Login attempts are recorded in the database.
+- Database credentials are loaded from .env, which is excluded from Git.
+
+## Technology
 
 - Python 3.10+
-- MySQL Server 8.0+
+- MySQL 8.0+
+- MySQL Connector/Python
+- bcrypt
+- python-dotenv
+- Python standard library unittest
 
-## Setup
+## Project layout
 
-1. Create and activate a virtual environment:
+    E_auth/
+    ├── .github/workflows/tests.yml
+    ├── database/schema.sql
+    ├── docs/PROJECT_OVERVIEW.md
+    ├── e_auth/
+    │   ├── __init__.py
+    │   ├── auth_service.py
+    │   ├── config.py
+    │   ├── db.py
+    │   ├── security.py
+    │   └── validators.py
+    ├── tests/
+    │   ├── test_auth_service.py
+    │   └── test_security.py
+    ├── .env.example
+    ├── .gitignore
+    ├── main.py
+    ├── README.md
+    └── requirements.txt
 
-   ```bash
-   python -m venv .venv
-   source .venv/bin/activate
-   ```
+## Setup (when you're ready to connect MySQL)
 
-   On Windows use `.venv\\Scripts\\activate`.
+1. Install Python 3.10+ and MySQL Server 8.0+.
+2. Clone the repository and enter the project folder.
+3. Create and activate a virtual environment:
 
-2. Install dependencies:
+       python3 -m venv .venv
+       source .venv/bin/activate
 
-   ```bash
-   pip install -r requirements.txt
-   ```
+   On Windows: .venv\Scripts\activate.
 
-3. Create a MySQL database and tables by running `database/schema.sql` in MySQL Workbench or the MySQL CLI.
+4. Install Python packages:
 
-4. Copy `.env.example` to `.env` and fill in your local MySQL connection details.
+       python -m pip install -r requirements.txt
 
-5. Start the application:
+5. Create the database and tables:
 
-   ```bash
-   python main.py
-   ```
+       mysql -u root -p < database/schema.sql
 
-6. Run the unit tests (these do not require a MySQL connection):
+   Alternatively, run database/schema.sql using MySQL Workbench.
 
-   ```bash
-   python -m unittest discover -s tests -v
-   ```
+6. Create your local environment file:
 
-## Password reset note
+       cp .env.example .env
 
-This learning/demo version prints a reset token in the local terminal. In a production deployment, deliver the token through a verified email or another trusted out-of-band channel. Never expose reset tokens in application logs.
+   Edit .env with your local MySQL host, port, database name, username and password. Never commit your real .env file.
 
-## Security notes
+7. Start the CLI:
 
-- Passwords are hashed with bcrypt and are never stored in plaintext.
-- Reset tokens are stored as SHA-256 hashes, expire after 15 minutes, and can only be used once.
-- SQL values are passed using MySQL Connector/Python placeholders.
-- Database credentials belong in `.env`, which is excluded from version control.
-- This project is an educational starting point and should receive a security review before production use.
+       python main.py
 
-## Project structure
+## Run tests without connecting to MySQL
 
-```text
-E_auth/
-├── database/schema.sql
-├── e_auth/
-│   ├── __init__.py
-│   ├── auth_service.py
-│   ├── config.py
-│   ├── db.py
-│   ├── security.py
-│   └── validators.py
-├── tests/test_security.py
-├── .env.example
-├── .gitignore
-├── main.py
-└── requirements.txt
-```
+The automated tests mock the database layer where needed. They test password hashing, token helpers, validation, login behavior and service-level logic without requiring a running MySQL server.
+
+    python -m unittest discover -s tests -v
+
+GitHub Actions runs the same test command on pushes and pull requests.
+
+## Password reset in this CLI edition
+
+There is no email provider configured in this project. For local demonstration, the reset token is displayed in the terminal so the reset workflow can be tested. This is deliberately a development-only delivery method. A production deployment must send the token through a verified out-of-band channel and must not print it in logs or expose it to other users.
+
+## Database tables
+
+| Table | Purpose |
+|---|---|
+| users | Account details, password hash and lockout state |
+| login_history | Successful and failed login attempts |
+| password_reset_tokens | Hashed, expiring, single-use reset tokens |
+
+## Important limitations
+
+This is an educational CLI application, not a production identity provider. It does not currently implement email verification, email delivery, multi-factor authentication, administrator roles, remote IP-based rate limiting or encrypted transport to a remote database. Those require additional infrastructure and a separate security review before real-world deployment.
