@@ -46,6 +46,12 @@ A command-line user authentication application built with Python and MySQL.
    python main.py
    ```
 
+6. Run the unit tests (these do not require a MySQL connection):
+
+   ```bash
+   python -m unittest discover -s tests -v
+   ```
+
 ## Password reset note
 
 This learning/demo version prints a reset token in the local terminal. In a production deployment, deliver the token through a verified email or another trusted out-of-band channel. Never expose reset tokens in application logs.
